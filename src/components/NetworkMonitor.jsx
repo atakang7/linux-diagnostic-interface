@@ -1,82 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Activity } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { api, createWebSocket } from '../services/api';
-
-const readableBytes = value => {
-  if (!Number.isFinite(value) || value <= 0) return '0 B';
-  if (value < 1024) return value + ' B';
-  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
-  return (value / (1024 * 1024)).toFixed(1) + ' MB';
-};
+import { useNetworkMetrics } from '../hooks/useNetworkMetrics';
+import { readableBytes } from '../utils/format';
 
 export default function NetworkMonitor() {
-  const [packets, setPackets] = useState([]);
-  const [statistics, setStatistics] = useState({ packet_count: 0, total_bytes: 0, protocol_stats: {} });
-  const [connected, setConnected] = useState(false);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const { packets, statistics, connected, error, loading } = useNetworkMetrics();
   const [protocol, setProtocol] = useState('All');
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    api.getNetworkMetrics()
-      .then(data => {
-        if (!active) return;
-        setPackets(Array.isArray(data.packets) ? data.packets : []);
-        setStatistics({
-          packet_count: Number(data.packet_count) || 0,
-          total_bytes: Number(data.total_bytes) || 0,
-          protocol_stats: data.protocol_stats || {}
-        });
-      })
-      .catch(() => { if (active) setError('Unable to fetch network history from the API.'); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    let socket;
-    let timeout;
-    const connect = () => {
-      if (!active) return;
-      socket = createWebSocket();
-      socket.onopen = () => { if (active) setConnected(true); };
-      socket.onmessage = event => {
-        try {
-          const message = JSON.parse(event.data);
-          if (message.type !== 'network' || !Array.isArray(message.payload)) return;
-          const batch = message.payload;
-          setPackets(previous => [...batch, ...previous].slice(0, 200));
-          setStatistics(previous => {
-            const counts = { ...previous.protocol_stats };
-            for (const p of batch) counts[p.protocol || 'other'] = (counts[p.protocol || 'other'] || 0) + 1;
-            return {
-              packet_count: previous.packet_count + batch.length,
-              total_bytes: previous.total_bytes + batch.reduce((sum, p) => sum + (Number(p.length) || 0), 0),
-              protocol_stats: counts
-            };
-          });
-        } catch {
-          // Ignore malformed telemetry frames.
-        }
-      };
-      socket.onclose = () => {
-        if (!active) return;
-        setConnected(false);
-        timeout = setTimeout(connect, 3000);
-      };
-      socket.onerror = () => socket.close();
-    };
-    connect();
-    return () => {
-      active = false;
-      if (timeout) clearTimeout(timeout);
-      if (socket) socket.close();
-    };
-  }, []);
 
   const protocols = useMemo(() => ['All', ...new Set(packets.map(p => p.protocol).filter(Boolean))], [packets]);
   const visible = useMemo(() => packets.filter(p => protocol === 'All' || p.protocol === protocol), [packets, protocol]);
